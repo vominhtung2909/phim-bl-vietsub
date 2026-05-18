@@ -13,72 +13,83 @@ export default function VideoPlayer({ url }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [hlsReady, setHlsReady] = useState(false);
 
-  // Gọt dũa và chuẩn hóa URL đầu vào giống logic cũ của Tùng
+  // Chuẩn hóa URL cơ bản
   const getEnhancedUrl = (baseUrl: string) => {
     if (!baseUrl) return '';
     let finalUrl = baseUrl;
-    
     if (!finalUrl.startsWith('http') && !finalUrl.startsWith('//')) {
       finalUrl = 'https:' + finalUrl;
     }
-    
     return finalUrl;
   };
 
-  const finalUrl = getEnhancedUrl(url);
-  
-  // Tự động nhận diện xem link phim nhập vào có phải luồng băm HLS (.m3u8) không
-  const isHlsStream = finalUrl.includes('.m3u8');
+  const rawUrl = getEnhancedUrl(url);
+  const isHlsStream = rawUrl.includes('.m3u8');
+  const finalUrl = isHlsStream ? encodeURI(rawUrl) : rawUrl;
 
-  // Tự động nạp thư viện giải mã luồng HLS cho các trình duyệt không hỗ trợ gốc (Chrome, Edge, Firefox...)
+  // Nạp thư viện hls.js
   useEffect(() => {
     if (!isHlsStream) return;
-
-    // Nếu trình duyệt hỗ trợ chạy m3u8 gốc (như Safari trên iPhone/Macbook) thì không cần nạp thư viện ngoài
     if (videoRef.current && videoRef.current.canPlayType('application/vnd.apple.mpegurl')) {
       setHlsReady(true);
       return;
     }
-
-    // Nếu thư viện Hls đã được nạp trước đó rồi thì bỏ qua
     if ((window as any).Hls) {
       setHlsReady(true);
       return;
     }
 
-    // Tự động nhúng script giải mã luồng từ CDN (Tùng không cần mất công chạy npm install)
     const script = document.createElement('script');
     script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.8/dist/hls.min.js';
     script.async = true;
     script.onload = () => setHlsReady(true);
     document.body.appendChild(script);
+  }, [isHlsStream]);
 
-    return () => {
-      // Dọn dẹp luồng khi chuyển tập phim
-    };
-  }, [isHlsStream, finalUrl]);
-
-  // Khởi tạo trình phát và gán luồng phim m3u8 vào thẻ video
+  // Khởi tạo trình phát và cài đặt cơ chế tự phục hồi lỗi (Error Recovery)
   useEffect(() => {
     if (!isHlsStream || !hlsReady || !videoRef.current) return;
 
     const video = videoRef.current;
 
-    // Xử lý riêng cho Safari (iPhone/iPad/Mac) - Chạy luồng trực tiếp không cần thư viện bọc ngoài
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = finalUrl;
       return;
     }
 
-    // Xử lý cho Chrome, Android, Windows sử dụng thư viện Hls.js tối ưu phản hồi nhanh
     const Hls = (window as any).Hls;
     if (Hls && Hls.isSupported()) {
       const hls = new Hls({
-        maxMaxBufferLength: 30, // Giới hạn bộ nhớ đệm giúp phim load mượt, ít tốn ram máy người xem
-        enableWorker: true,    // Chạy ngầm đa luồng để tối ưu hiệu năng băm nhỏ dữ liệu
+        maxMaxBufferLength: 60, // Tăng bộ nhớ đệm lên 60 giây để xem phim mượt hơn
+        enableWorker: true,
+        lowLatencyMode: false,  // Tắt độ trễ thấp để ưu tiên tải mượt cho phim dài
       });
+      
       hls.loadSource(finalUrl);
       hls.attachMedia(video);
+
+      // BỘ BẮT LỖI TỰ ĐỘNG PHỤC HỒI LUỒNG PHIM
+      hls.on(Hls.Events.ERROR, function (_event: any, data: any) {
+        if (data.fatal) {
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              // Nếu rớt mạng hoặc Cloudflare nghẽn, tự động ra lệnh thử tải lại luồng dữ liệu ngầm
+              console.warn('Gặp lỗi mạng, đang tự động kết nối lại luồng phim...');
+              hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              // Nếu vỡ hình hoặc lỗi giải mã phân đoạn, tự ép trình phát bỏ qua đoạn lỗi để chạy tiếp
+              console.warn('Gặp lỗi xử lý video, đang khôi phục bộ đệm...');
+              hls.recoverMediaError();
+              break;
+            default:
+              // Nếu dính lỗi không thể cứu vãn, lúc này mới chấp nhận reset lại player
+              console.error('Lỗi nghiêm trọng, đang khởi động lại trình phát...');
+              hls.destroy();
+              break;
+          }
+        }
+      });
 
       return () => {
         hls.destroy();
@@ -89,7 +100,6 @@ export default function VideoPlayer({ url }: VideoPlayerProps) {
   return (
     <div className="relative w-full h-full bg-black flex items-center justify-center">
       {isHlsStream ? (
-        /* Trình phát Video HTML5 xịn sò dành riêng cho nguồn phim m3u8 tự chủ của Tùng */
         <video
           ref={videoRef}
           controls
@@ -97,7 +107,6 @@ export default function VideoPlayer({ url }: VideoPlayerProps) {
           className="w-full h-full object-contain"
         />
       ) : (
-        /* Trả về Player Iframe gốc của bạn nếu dán các link nhúng phim cũ */
         <iframe
           key={finalUrl}
           src={finalUrl}
